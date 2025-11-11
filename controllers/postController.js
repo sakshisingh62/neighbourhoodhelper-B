@@ -151,7 +151,11 @@ export const updatePost = async (req, res) => {
       status,
       urgency,
       expiresAt,
+      helpedBy,
     } = req.body;
+
+    // Store the old status before updating
+    const oldStatus = post.status;
 
     // Update fields
     if (title) post.title = title;
@@ -163,32 +167,118 @@ export const updatePost = async (req, res) => {
     if (status) post.status = status;
     if (urgency) post.urgency = urgency;
     if (expiresAt) post.expiresAt = expiresAt;
+    if (helpedBy) post.helpedBy = helpedBy;
 
-    // If marking as completed
-    if (status === 'completed' && post.status !== 'completed') {
+    // If marking as completed (check against old status)
+    if (status === 'completed' && oldStatus !== 'completed') {
+      console.log(`🎉 Marking post ${post._id} as completed`);
+      console.log(`   Helper ID: ${post.helpedBy}`);
+      
       post.completedAt = new Date();
-      
-      // Notify post owner
-      await notifyPostCompleted(post.userId, post._id, post.title);
-      
-      // Update helper's stats if exists
+
+      // Update helper's stats if exists (without transaction - standalone MongoDB)
+      let updatedHelper = null;
       if (post.helpedBy) {
-        const helper = await User.findById(post.helpedBy);
-        if (helper) {
-          helper.completedHelps += 1;
-          helper.reputation += 5; // Award 5 points for completing help
-          helper.updateTrustBadge();
-          await helper.save();
+        const helperId = post.helpedBy;
+        console.log(`   💰 Awarding points to helper: ${helperId}`);
+
+        try {
+          // Increment completedHelps and reputation
+          updatedHelper = await User.findByIdAndUpdate(
+            helperId,
+            { $inc: { completedHelps: 1, reputation: 5 } },
+            { new: true }
+          );
+
+          if (updatedHelper) {
+            console.log(`   ✅ Helper updated: ${updatedHelper.name} - Reputation: ${updatedHelper.reputation}, Completed: ${updatedHelper.completedHelps}`);
+            
+            // Recalculate trust badge based on new reputation (in-memory)
+            updatedHelper.updateTrustBadge();
+
+            // Persist badge change if needed
+            if (updatedHelper.trustBadge) {
+              await User.findByIdAndUpdate(
+                helperId,
+                { $set: { trustBadge: updatedHelper.trustBadge } }
+              );
+            }
+          }
+        } catch (helperUpdateErr) {
+          console.error('Error updating helper stats:', helperUpdateErr);
+          // Continue even if helper update fails
         }
+      }
+
+      // Notify post owner after helper update
+      await notifyPostCompleted(post.userId, post._id, post.title);
+
+      // Emit socket event so connected clients can refresh user info in real-time
+      try {
+        const io = req.app.get('io');
+        if (io && updatedHelper) {
+          // Send minimal updated user info to the specific helper user
+          const helperSocketId = global.userSockets?.get(updatedHelper._id.toString());
+          
+          const updatePayload = {
+            _id: updatedHelper._id,
+            completedHelps: updatedHelper.completedHelps,
+            reputation: updatedHelper.reputation,
+            trustBadge: updatedHelper.trustBadge,
+            averageRating: updatedHelper.averageRating,
+            totalRatings: updatedHelper.totalRatings,
+          };
+          
+          if (helperSocketId) {
+            // Emit to specific user socket if online
+            io.to(helperSocketId).emit('user:updated', updatePayload);
+            console.log(`✅ Emitted user:updated to helper ${updatedHelper._id}`);
+          } else {
+            // Fallback: broadcast to all (user's other tabs/devices might be listening)
+            io.emit('user:updated', updatePayload);
+            console.log(`📢 Broadcasted user:updated for helper ${updatedHelper._id} (not connected)`);
+          }
+        }
+      } catch (emitErr) {
+        console.error('Failed to emit user:updated event', emitErr);
       }
     }
 
     await post.save();
 
-    const updatedPost = await Post.findById(post._id).populate(
-      'userId',
-      'name avatar reputation trustBadge'
-    );
+    const updatedPost = await Post.findById(post._id)
+      .populate('userId', 'name avatar reputation trustBadge')
+      .populate('helpedBy', 'name avatar reputation trustBadge')
+      .populate('interestedUsers', 'name avatar email');
+
+    // If helper was just assigned, notify them
+    if (helpedBy && req.body.helpedBy) {
+      try {
+        const { createNotification } = await import('../utils/notifications.js');
+        await createNotification(
+          helpedBy,
+          'helper_assigned',
+          'You were assigned as helper! 🎉',
+          `You have been assigned to help with: "${post.title}"`,
+          post._id,
+          'Post',
+          `/posts/${post._id}`
+        );
+        console.log(`📢 Notified user ${helpedBy} about helper assignment`);
+      } catch (notifErr) {
+        console.error('Failed to create helper assignment notification', notifErr);
+      }
+    }
+
+    // Emit post update so clients can refresh lists in real-time
+    try {
+      const io = req.app.get('io');
+      if (io && updatedPost) {
+        io.emit('post:updated', updatedPost);
+      }
+    } catch (emitErr) {
+      console.error('Failed to emit post:updated', emitErr);
+    }
 
     res.json(updatedPost);
   } catch (error) {

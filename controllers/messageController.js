@@ -60,6 +60,13 @@ export const sendImageMessage = async (req, res) => {
       }],
     });
 
+    console.log('MessageController: created image message', {
+      messageId: message._id.toString(),
+      chatId,
+      senderId: req.user._id.toString(),
+      receiverId,
+    });
+
     const populatedMessage = await Message.findById(message._id)
       .populate('senderId', 'name avatar')
       .populate('receiverId', 'name avatar');
@@ -92,6 +99,13 @@ export const sendMessage = async (req, res) => {
       content,
       messageType,
       attachments,
+    });
+
+    console.log('MessageController: created message', {
+      messageId: message._id.toString(),
+      chatId,
+      senderId: req.user._id.toString(),
+      receiverId,
     });
 
     const populatedMessage = await Message.findById(message._id)

@@ -9,6 +9,7 @@ import { notifyRatingReceived, notifyBadgeEarned } from '../utils/notifications.
 export const createRating = async (req, res) => {
   try {
     const { postId, ratedUserId, rating, review, helpful } = req.body;
+    console.log("Here at rating controller")   //debug
 
     // Check if post exists and is completed
     const post = await Post.findById(postId);
@@ -52,26 +53,76 @@ export const createRating = async (req, res) => {
       const newAverage =
         (ratedUser.averageRating * ratedUser.totalRatings + rating) / totalRatings;
 
-      ratedUser.totalRatings = totalRatings;
-      ratedUser.averageRating = newAverage;
-
-      // Update reputation based on rating
+      // Determine reputation change
       const reputationChange = rating >= 4 ? 10 : rating >= 3 ? 5 : 0;
-      ratedUser.reputation += reputationChange;
 
-      // Update trust badge
-      ratedUser.updateTrustBadge();
+      // Start a session & transaction to update counts and badge atomically
+      const session = await User.startSession();
+      let updatedUser = null;
+      try {
+        session.startTransaction();
 
-      const newTrust = ratedUser.trustBadge;
+        updatedUser = await User.findByIdAndUpdate(
+          ratedUserId,
+          {
+            $inc: { totalRatings: 1, reputation: reputationChange },
+            $set: { averageRating: newAverage },
+          },
+          { new: true, session }
+        );
 
-      await ratedUser.save();
+        if (updatedUser) {
+          // Recalculate badge in-memory and persist if changed within transaction
+          updatedUser.updateTrustBadge();
+          await User.findByIdAndUpdate(ratedUserId, { $set: { trustBadge: updatedUser.trustBadge } }, { session });
+        }
 
-      // Notify user of rating
-      await notifyRatingReceived(ratedUserId, rating, req.user.name);
+        await session.commitTransaction();
+      } catch (txErr) {
+        await session.abortTransaction();
+        session.endSession();
+        throw txErr;
+      }
 
-      // Notify if badge upgraded
-      if (newTrust !== previousTrust && newTrust !== 'none') {
-        await notifyBadgeEarned(ratedUserId, newTrust);
+      session.endSession();
+
+      if (updatedUser) {
+        // Notify user after successful commit
+        await notifyRatingReceived(ratedUserId, rating, req.user.name);
+
+        // Notify if badge upgraded
+        if (updatedUser.trustBadge !== previousTrust && updatedUser.trustBadge !== 'none') {
+          await notifyBadgeEarned(ratedUserId, updatedUser.trustBadge);
+        }
+        
+        // Emit socket event so connected clients can refresh user info in real-time
+        try {
+          const io = req.app.get('io');
+          if (io) {
+            const userSocketId = global.userSockets?.get(ratedUserId.toString());
+            
+            const updatePayload = {
+              _id: updatedUser._id,
+              completedHelps: updatedUser.completedHelps,
+              reputation: updatedUser.reputation,
+              trustBadge: updatedUser.trustBadge,
+              averageRating: updatedUser.averageRating,
+              totalRatings: updatedUser.totalRatings,
+            };
+            
+            if (userSocketId) {
+              // Emit to specific user socket if online
+              io.to(userSocketId).emit('user:updated', updatePayload);
+              console.log(`✅ Emitted user:updated to rated user ${updatedUser._id}`);
+            } else {
+              // Fallback: broadcast to all
+              io.emit('user:updated', updatePayload);
+              console.log(`📢 Broadcasted user:updated for rated user ${updatedUser._id} (not connected)`);
+            }
+          }
+        } catch (emitErr) {
+          console.error('Failed to emit user:updated event after rating', emitErr);
+        }
       }
     }
 

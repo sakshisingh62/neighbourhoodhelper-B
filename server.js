@@ -31,14 +31,14 @@ const httpServer = createServer(app);
 // Socket.io setup
 const io = new Server(httpServer, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5175',
+    origin: process.env.CLIENT_URL || 'http://localhost:5173',
     credentials: true,
   },
 });
 
 // Middleware
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5175',
+  origin: process.env.CLIENT_URL || 'http://localhost:5173',
   credentials: true,
 }));
 app.use(express.json());
@@ -88,6 +88,17 @@ app.use('/api/users', userRoutes);
 app.use('/api/messages', messageRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/ratings', ratingRoutes);
+// Development-only debug routes (placed before error handlers so they are reachable)
+if (process.env.NODE_ENV !== 'production') {
+  app.get('/api/debug/active-users', (req, res) => {
+    try {
+      const users = Array.from(activeUsers.keys());
+      res.json({ activeUsers: users });
+    } catch (err) {
+      res.status(500).json({ message: err.message });
+    }
+  });
+}
 
 // Error handling
 app.use(notFound);
@@ -226,6 +237,7 @@ io.on('connection', (socket) => {
 
 // Make io accessible to routes
 app.set('io', io);
+
 
 // Start server
 const PORT = process.env.PORT || 5000;

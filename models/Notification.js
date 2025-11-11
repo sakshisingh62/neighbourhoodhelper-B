@@ -17,6 +17,7 @@ const notificationSchema = new mongoose.Schema(
         'rating_received',
         'badge_earned',
         'post_expiring',
+        'helper_assigned',
         'system',
       ],
       required: true,
