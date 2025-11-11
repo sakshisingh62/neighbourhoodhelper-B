@@ -31,14 +31,14 @@ const httpServer = createServer(app);
 // Socket.io setup
 const io = new Server(httpServer, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: process.env.CLIENT_URL || process.env.VITE_API_URL || 'http://localhost:5173',
     credentials: true,
   },
 });
 
 // Middleware
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: process.env.CLIENT_URL || process.env.VITE_API_URL ||'http://localhost:5173',
   credentials: true,
 }));
 app.use(express.json());
