@@ -27,7 +27,7 @@ export const notifyNewMessage = async (receiverId, senderId, senderName) => {
     `${senderName} sent you a message`,
     senderId,
     'User',
-    `/chat/${senderId}`
+    `/chat?userId=${senderId}`
   );
 };
 
